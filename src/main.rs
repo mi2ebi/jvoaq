@@ -1,8 +1,10 @@
-// this code is horrible. beware
-// update 2026-12-29 it's still p bad
-
 use std::{
-    collections::HashMap, fmt::Write as _, fs, str::FromStr as _, sync::LazyLock, time::Duration,
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    fmt::Write as _,
+    fs,
+    str::FromStr as _,
+    sync::LazyLock,
+    time::Duration,
 };
 
 use itertools::Itertools as _;
@@ -11,145 +13,110 @@ use latkerlo_jvotci::{
     katna::selrafsi_list_from_rafsi_list,
     tarmi::{BrivlaType, is_consonant},
 };
-use regex::Regex;
+use regex::regex;
 use reqwest::blocking::Client;
 use serde::Deserialize;
 use serde_json::Value;
 
+const DELIMITERS: [char; 5] = [' ', '/', '-', ',', '='];
+
 fn main() -> Result<(), ()> {
     let settings = Settings::from_str("A1rgz").unwrap();
     let client = Client::builder().timeout(Duration::from_mins(1)).build().unwrap();
-    let lensisku = client
-        .get("https://github.com/mi2ebi/dictionary-counter/raw/refs/heads/master/lensisku.txt")
-        .send()
-        .unwrap()
-        .text()
-        .unwrap();
-    let lensisku = lensisku.lines().collect_vec();
-    let mut tauste = vec![];
-    let lidysisku = client
-        .get("https://github.com/lynn/lidysisku/raw/refs/heads/gh-pages/jvs-en.json")
-        .send()
-        .unwrap()
-        .text()
-        .unwrap();
+    let fetch = |url: &str| client.get(url).send().unwrap().text().unwrap();
+    let lensisku =
+        fetch("https://github.com/mi2ebi/dictionary-counter/raw/refs/heads/master/lensisku.txt");
+    let lidysisku = fetch("https://github.com/lynn/lidysisku/raw/refs/heads/gh-pages/jvs-en.json");
     let defs = serde_json::from_str::<Vec<Value>>(&lidysisku).unwrap();
-    for word in lensisku {
+    let defs = defs
+        .iter()
+        .rev()
+        .filter_map(|def| Some((def[0].as_str()?, def[4].as_str()?)))
+        .collect::<HashMap<_, _>>();
+    let mut tauste = vec![];
+    for word in lensisku.lines() {
         if !is_consonant(word.chars().last().unwrap())
             && let Ok(tanru) = analyze_brivla(word, &settings)
         {
             let veljvo = selrafsi_list_from_rafsi_list(&tanru.1, &settings).unwrap();
             if [BrivlaType::ExtendedLujvo, BrivlaType::Lujvo].contains(&tanru.0)
                 && !veljvo.iter().any(|valsi| valsi.contains('-'))
-                && let Some(def) = defs.iter().find(|def| def[0] == word)
+                && let Some(def) = defs.get(word)
             {
-                tauste.push((veljvo, word, def[4].as_str().unwrap()));
+                tauste.push((veljvo, word, *def));
             }
         }
     }
-    let orig_len = tauste.len();
-    let mut freqs = HashMap::new();
-    for (tanru, ..) in tauste.clone() {
-        for valsi in tanru {
-            if freqs.contains_key(&valsi) {
-                freqs.insert(valsi.clone(), &freqs[&valsi] + 1);
-            } else {
-                freqs.insert(valsi, 1);
-            }
-        }
+    let mut freqs = BTreeMap::new();
+    for valsi in tauste.iter().flat_map(|(tanru, ..)| tanru) {
+        *freqs.entry(valsi.as_str()).or_insert(0) += 1;
     }
-    let freqs = freqs
-        .iter()
-        .map(|(valsi, n)| (valsi.clone(), *n))
-        .sorted_by_key(|(valsi, _)| valsi.clone())
-        .filter(|(valsi, n)| *n >= 2 && !TOAQIZER.keys().any(|k| *k == valsi.as_str()))
-        .collect_vec();
     let mut freqs_string = String::new();
-    for freq in &freqs {
-        let _ = writeln!(freqs_string, "{}   {:?}", freq.0, freq.1);
+    for (valsi, n) in freqs {
+        if n >= 2 && !TOAQIZER.contains_key(valsi) {
+            let _ = writeln!(freqs_string, "{valsi}   {n}");
+        }
     }
     fs::write("freqs.txt", freqs_string).unwrap();
-    drop(freqs);
-    for (i, (tanru, ..)) in tauste.clone().into_iter().enumerate() {
-        if tanru.iter().all(|valsi| TOAQIZER.contains_key(&valsi.as_str())) {
-            tauste[i].0 = tanru
-                .iter()
-                .enumerate()
-                .map(|(j, valsi)| {
-                    let toaqized =
-                        TOAQIZER.get(&valsi.as_str()).map_or_else(String::new, ToString::to_string);
-                    if toaqized.starts_with('\'') && j == 0 {
-                        toaqized[1 ..].to_string()
-                    } else {
-                        toaqized
-                    }
-                })
-                .collect();
-        } else {
-            tauste[i].0 = vec![];
-        }
-    }
-    let toadua = client
-        .get("https://github.com/mi2ebi/dictionary-counter/raw/refs/heads/master/toadua.txt")
-        .send()
-        .unwrap()
-        .text()
-        .unwrap();
+    let toadua =
+        fetch("https://github.com/mi2ebi/dictionary-counter/raw/refs/heads/master/toadua.txt");
+    let existing = toadua.lines().collect::<HashSet<_>>();
     let metoame = tauste
         .iter()
-        .filter(|(metoa, ..)| !metoa.is_empty() && !toadua.lines().any(|toa| toa == metoa.join("")))
-        .map(|(metoa, lujvo, def)| (metoa.join(""), lujvo, def))
+        .filter_map(|(tanru, lujvo, def)| Some((toaqize(tanru)?, *lujvo, *def)))
+        .filter(|(metoa, ..)| !existing.contains(metoa.as_str()))
         .collect_vec();
     let mut metoame_string = String::new();
     for (metoa, lujvo, def) in &metoame {
         let _ = writeln!(metoame_string, "{metoa}\t{lujvo}\t{def}");
     }
     fs::write("metoame.tsv", metoame_string).unwrap();
-    println!("was able to toaqize \x1b[92m{}\x1b[m/{orig_len} lujvo", metoame.len());
-    let nonletter = Regex::new(r"\W").unwrap();
-    // rust moment
+    println!("was able to toaqize \x1b[92m{}\x1b[m/{} lujvo", metoame.len(), tauste.len());
+    let nonletter = regex!(r"\W");
+    let normalize = |word: &str| nonletter.replace_all(&word.to_lowercase(), "").into_owned();
     let words = metoame
         .iter()
-        .map(|(_, _, def)| def.to_lowercase())
-        .collect_vec()
-        .iter()
-        .flat_map(|def| def.split([' ', '/', '-', ',', '=']).collect_vec())
-        .map(|word| nonletter.replace_all(word, "").to_string())
-        .sorted()
-        .dedup()
-        .collect_vec();
+        .flat_map(|(.., def)| def.split(DELIMITERS))
+        .map(normalize)
+        .filter(|word| !word.is_empty())
+        .collect::<BTreeSet<_>>();
     println!("found \x1b[92m{}\x1b[m unique words in the lojban definitions", words.len());
-    let toadua = client
+    let response = client
         .post("https://toadua.uakci.space/api")
         .body(r#"{"action": "search", "query": ["scope", "en"]}"#)
         .send()
         .unwrap();
-    if !toadua.status().is_success() {
-        println!("\x1b[91mtoadua is down :< status code {}\x1b[m", toadua.status());
+    if !response.status().is_success() {
+        println!("\x1b[91mtoadua is down :< status code {}\x1b[m", response.status());
         return Err(());
     }
-    let toadua = serde_json::from_reader::<_, Toadua>(toadua)
+    let known = serde_json::from_reader::<_, Toadua>(response)
         .unwrap()
         .results
         .iter()
-        .map(|toa| toa.body.to_lowercase())
-        .collect_vec()
-        .iter()
-        .flat_map(|toa| toa.split([' ', '/', '-']).collect_vec())
-        .map(|word| nonletter.replace_all(word, "").to_string())
-        .collect_vec();
-    let x_n = Regex::new(r"^[a-z]+_?\{?\d+\}?$").unwrap();
-    let cmavrnu_liho = Regex::new(
-        "^(nu|ka|(se)?duu|sio|lue|lii?|zo|jou|zei|kee|sumti|cmavo|lujvo|zievla|fuivla)$",
-    )
-    .unwrap();
+        .flat_map(|toa| toa.body.split(DELIMITERS))
+        .map(normalize)
+        .collect::<HashSet<_>>();
+    let x_n = regex!(r"^[a-z]+_?\{?\d+\}?$");
+    let cmavrnu_liho =
+        regex!("^(nu|ka|(se)?duu|sio|lue|lii?|zo|jou|zei|kee|sumti|cmavo|lujvo|zievla|fuivla)$");
     let ohno = words
-        .iter()
-        .filter(|word| {
-            !toadua.contains(word) && !x_n.is_match(word) && !cmavrnu_liho.is_match(word)
-        })
-        .collect_vec();
+        .into_iter()
+        .filter(|word| !known.contains(word) && !x_n.is_match(word) && !cmavrnu_liho.is_match(word))
+        .collect::<HashSet<_>>();
     println!("\x1b[92m{}\x1b[m of them aren't in toadua", ohno.len());
+    let bold = |def: &str| {
+        def.split_inclusive(DELIMITERS)
+            .map(|piece| {
+                let (word, delimiter) = piece.split_at(piece.trim_end_matches(DELIMITERS).len());
+                if !word.contains('$') && ohno.contains(&normalize(word)) {
+                    format!("<b>{}</b>{delimiter}", escape(word))
+                } else {
+                    escape(piece)
+                }
+            })
+            .collect::<String>()
+    };
     let html = "<!doctype html><html><head>".to_string()
         + "<meta name='viewport' content='width=device-width,initial-scale=1'/>"
         + "<style>"
@@ -187,22 +154,7 @@ fn main() -> Result<(), ()> {
         + &metoame
             .iter()
             .map(|(metoa, lujvo, def)| {
-                let bolded = def
-                    .split(' ')
-                    .map(|word| {
-                        word.split('/')
-                            .map(|word2| {
-                                if !word2.contains('$')
-                                    && ohno.contains(&&nonletter.replace_all(word2, "").to_string())
-                                {
-                                    format!("<b>{word2}</b>")
-                                } else {
-                                    word2.to_string()
-                                }
-                            })
-                            .join("/")
-                    })
-                    .join(" ");
+                let bolded = bold(def);
                 "<tr".to_string()
                     + if bolded.contains("<b>") || def.is_empty() { ">" } else { " class='gray'>" }
                     + &format!("<th>{metoa}</th>")
@@ -220,6 +172,19 @@ fn main() -> Result<(), ()> {
         + "</body></html>";
     fs::write("index.html", html).unwrap();
     Ok(())
+}
+
+fn toaqize(tanru: &[String]) -> Option<String> {
+    let toaq = tanru
+        .iter()
+        .map(|valsi| TOAQIZER.get(valsi.as_str()).copied())
+        .collect::<Option<String>>()?;
+    let toaq = toaq.strip_prefix('\'').map(str::to_string).unwrap_or(toaq);
+    (!toaq.is_empty()).then_some(toaq)
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
 // saddest structs in the world
