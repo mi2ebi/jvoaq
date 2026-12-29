@@ -18,7 +18,7 @@ use reqwest::blocking::Client;
 use serde::Deserialize;
 use serde_json::Value;
 
-const DELIMITERS: [char; 5] = [' ', '/', '-', ',', '='];
+const DELIMITERS: &[char] = &[' ', '/', '-', ',', '=', '(', ')'];
 
 fn main() -> Result<(), ()> {
     let settings = Settings::from_str("A1rgz").unwrap();
