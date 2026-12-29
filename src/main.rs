@@ -1,6 +1,9 @@
 // this code is horrible. beware
+// update 2026-12-29 it's still p bad
 
-use std::{collections::HashMap, fs, str::FromStr as _, sync::LazyLock, time::Duration};
+use std::{
+    collections::HashMap, fmt::Write as _, fs, str::FromStr as _, sync::LazyLock, time::Duration,
+};
 
 use itertools::Itertools as _;
 use latkerlo_jvotci::{
@@ -13,18 +16,16 @@ use reqwest::blocking::Client;
 use serde::Deserialize;
 use serde_json::Value;
 
-#[allow(clippy::too_many_lines)]
-#[allow(clippy::format_push_string)]
 fn main() -> Result<(), ()> {
     let settings = Settings::from_str("A1rgz").unwrap();
     let client = Client::builder().timeout(Duration::from_mins(1)).build().unwrap();
-    let jvs = client
-        .get("https://github.com/mi2ebi/dictionary-counter/raw/refs/heads/master/jvs.txt")
+    let lensisku = client
+        .get("https://github.com/mi2ebi/dictionary-counter/raw/refs/heads/master/lensisku.txt")
         .send()
         .unwrap()
         .text()
         .unwrap();
-    let jvs = jvs.lines().collect_vec();
+    let lensisku = lensisku.lines().collect_vec();
     let mut tauste = vec![];
     let lidysisku = client
         .get("https://github.com/lynn/lidysisku/raw/refs/heads/gh-pages/jvs-en.json")
@@ -33,7 +34,7 @@ fn main() -> Result<(), ()> {
         .text()
         .unwrap();
     let defs = serde_json::from_str::<Vec<Value>>(&lidysisku).unwrap();
-    for word in jvs {
+    for word in lensisku {
         if !is_consonant(word.chars().last().unwrap())
             && let Ok(tanru) = analyze_brivla(word, &settings)
         {
@@ -48,7 +49,7 @@ fn main() -> Result<(), ()> {
     }
     let orig_len = tauste.len();
     let mut freqs = HashMap::new();
-    for (tanru, _, _) in tauste.clone() {
+    for (tanru, ..) in tauste.clone() {
         for valsi in tanru {
             if freqs.contains_key(&valsi) {
                 freqs.insert(valsi.clone(), &freqs[&valsi] + 1);
@@ -61,14 +62,15 @@ fn main() -> Result<(), ()> {
         .iter()
         .map(|(valsi, n)| (valsi.clone(), *n))
         .sorted_by_key(|(valsi, _)| valsi.clone())
-        .filter(|(_, n)| *n >= 2)
+        .filter(|(valsi, n)| *n >= 2 && !TOAQIZER.keys().any(|k| *k == valsi.as_str()))
         .collect_vec();
     let mut freqs_string = String::new();
-    for freq in freqs {
-        freqs_string += &format!("{}   {:?}\n", freq.0, freq.1);
+    for freq in &freqs {
+        let _ = writeln!(freqs_string, "{}   {:?}", freq.0, freq.1);
     }
     fs::write("freqs.txt", freqs_string).unwrap();
-    for (i, (tanru, _, _)) in tauste.clone().into_iter().enumerate() {
+    drop(freqs);
+    for (i, (tanru, ..)) in tauste.clone().into_iter().enumerate() {
         if tanru.iter().all(|valsi| TOAQIZER.contains_key(&valsi.as_str())) {
             tauste[i].0 = tanru
                 .iter()
@@ -77,7 +79,7 @@ fn main() -> Result<(), ()> {
                     let toaqized =
                         TOAQIZER.get(&valsi.as_str()).map_or_else(String::new, ToString::to_string);
                     if toaqized.starts_with('\'') && j == 0 {
-                        toaqized[1..].to_string()
+                        toaqized[1 ..].to_string()
                     } else {
                         toaqized
                     }
@@ -95,14 +97,12 @@ fn main() -> Result<(), ()> {
         .unwrap();
     let metoame = tauste
         .iter()
-        .filter(|(metoa, _, _)| {
-            !metoa.is_empty() && !toadua.lines().any(|toa| toa == metoa.join(""))
-        })
+        .filter(|(metoa, ..)| !metoa.is_empty() && !toadua.lines().any(|toa| toa == metoa.join("")))
         .map(|(metoa, lujvo, def)| (metoa.join(""), lujvo, def))
         .collect_vec();
     let mut metoame_string = String::new();
     for (metoa, lujvo, def) in &metoame {
-        metoame_string += &format!("{metoa}\t{lujvo}\t{def}\n");
+        let _ = writeln!(metoame_string, "{metoa}\t{lujvo}\t{def}");
     }
     fs::write("metoame.tsv", metoame_string).unwrap();
     println!("was able to toaqize \x1b[92m{}\x1b[m/{orig_len} lujvo", metoame.len());
@@ -150,7 +150,6 @@ fn main() -> Result<(), ()> {
         })
         .collect_vec();
     println!("\x1b[92m{}\x1b[m of them aren't in toadua", ohno.len());
-    #[allow(clippy::literal_string_with_formatting_args, clippy::uninlined_format_args)]
     let html = "<!doctype html><html><head>".to_string()
         + "<meta name='viewport' content='width=device-width,initial-scale=1'/>"
         + "<style>"
@@ -161,7 +160,7 @@ fn main() -> Result<(), ()> {
         + "th,td{text-align:left;vertical-align:top;padding-top:0.3lh}"
         + ".gray{opacity:50%}"
         + "math{font-family:'fira math','noto sans math','stix two math',math}"
-        + "p:has(#nogray:checked)~table .gray{display:none}"
+        + "p:has(#nogray:checked)~table .gray\x7bdisplay:none}"
         + "@media(prefers-color-scheme:dark){"
         + "html{background:black;color:white}"
         + "b{color:orange}"
@@ -172,7 +171,7 @@ fn main() -> Result<(), ()> {
         + "</head>\n"
         + &format!("<body><h1>free calques of {} lujvo!</h1>\n", metoame.len())
         + "<p>"
-        + "made with jbovlaste "
+        + "made with lensisku "
         + "(<a href='https://github.com/mi2ebi/dictionary-counter/blob/master/jvs.txt'>"
         + "indirectly</a>), "
         + "<a href='https://github.com/lynn/lidysisku'>lidysisku</a>, "
@@ -208,7 +207,7 @@ fn main() -> Result<(), ()> {
                     + if bolded.contains("<b>") || def.is_empty() { ">" } else { " class='gray'>" }
                     + &format!("<th>{metoa}</th>")
                     + "<td>"
-                    + &format!("<a href=\"https://xlasisku.github.io/?q={}\">{0}</a>", lujvo)
+                    + &format!("<a href=\"https://xlasisku.github.io/?q={lujvo}\">{lujvo}</a>")
                     + "</td>"
                     + &format!("<td>{bolded}</td>")
                     + "</tr>"
@@ -282,8 +281,7 @@ static TOAQIZER: LazyLock<HashMap<&str, &str>> = LazyLock::new(|| {
         ("boxna", "sueq"),
         ("bradi", "ream"),
         ("bredi", "buo"),
-        ("bridi", "jabı"),
-        // ꝠAJUI BÁQ ZUDIUTOA MEOZUNO
+        ("bridi", "jabı"), // ꝠAJUI BÁQ ZUDIUTOA MEOZUNO
         ("brife", "'ırue"),
         ("bu", "laı"),
         ("bukpu", "gueq"),
